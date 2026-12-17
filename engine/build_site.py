@@ -55,7 +55,13 @@ def seal(obj, password):
     salt, iv = os.urandom(16), os.urandom(12)
     key = PBKDF2HMAC(algorithm=hashes.SHA256(), length=32, salt=salt, iterations=ITER).derive(password.strip().encode())
     raw = gzip.compress(json.dumps(obj, ensure_ascii=False, separators=(',', ':')).encode(), 9)
-    return dict(salt=b64(salt), iv=b64(iv), ct=b64(AESGCM(key).encrypt(iv, raw, None)))
+    ct = AESGCM(key).encrypt(iv, raw, None)
+    # Mỗi tài khoản một file riêng: trang đăng nhập nhẹ, máy chỉ tải phần dữ liệu của tài khoản đó.
+    name = 'd/' + hashlib.sha256(ct).hexdigest()[:24] + '.bin'
+    f = ROOT / 'docs' / name
+    f.parent.mkdir(parents=True, exist_ok=True)
+    f.write_bytes(ct)
+    return dict(salt=b64(salt), iv=b64(iv), src=name, n=len(ct))
 
 def slice_for(data, n):
     """Chỉ giữ dữ liệu của một NPP trong một tháng."""
@@ -77,6 +83,8 @@ def slice_for(data, n):
         d[key] = [r for r in data.get(key, []) if r['npp'] == n]
     return d
 
+import hashlib, shutil
+shutil.rmtree(ROOT / 'docs', ignore_errors=True)
 blobs = {'admin': seal(dict(__role='admin', order=ORDER, completed=DONE, current=CUR, months=MONTHS), admin_pw)}
 for n in NPPS:
     mine = {m: slice_for(d, n) for m, d in MONTHS.items() if n in d['npps']}

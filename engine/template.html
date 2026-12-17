@@ -261,22 +261,40 @@ tr.tot th,tr.tot td{background:var(--sunk);font-weight:600}
 const ENC = /*__ENC__*/;
 /* Dữ liệu mã hoá AES-GCM, khoá dẫn xuất PBKDF2-SHA256 từ mật khẩu. Admin giải mã toàn bộ, mỗi NPP chỉ giải mã phần của mình. */
 const b64=s=>Uint8Array.from(atob(s),c=>c.charCodeAt(0));
+const SKEY='tmsda_login';
+async function openBlob(blob,raw){
+  const key=await crypto.subtle.importKey('raw',raw,{name:'AES-GCM'},false,['decrypt']);
+  const res=await fetch(blob.src,{cache:'no-cache'}); if(!res.ok) throw new Error('Không tải được dữ liệu ('+res.status+')');
+  const ct=new Uint8Array(await res.arrayBuffer());
+  const gz=await crypto.subtle.decrypt({name:'AES-GCM',iv:b64(blob.iv)},key,ct);
+  let txt;
+  if(typeof DecompressionStream==='function'){
+    txt=await new Response(new Blob([gz]).stream().pipeThrough(new DecompressionStream('gzip'))).text();
+  }else{ /* trình duyệt cũ (Safari < 16.4, trình duyệt trong Zalo…): giải nén bằng pako */
+    if(!window.pako) await new Promise((ok,no)=>{const sc=document.createElement('script');sc.src='https://cdnjs.cloudflare.com/ajax/libs/pako/2.1.0/pako_inflate.min.js';sc.onload=ok;sc.onerror=no;document.head.appendChild(sc);});
+    txt=window.pako.ungzip(new Uint8Array(gz),{to:'string'});
+  }
+  return JSON.parse(txt);
+}
+const findBlob=u=>{u=String(u||'').trim().toLowerCase();return ENC.blobs[u]||ENC.blobs[(ENC.alias||{})[u]];};
 async function unlock(user,pass){
-  const u=String(user||'').trim().toLowerCase(), blob=ENC.blobs[u]||ENC.blobs[(ENC.alias||{})[u]];
+  const blob=findBlob(user);
   if(!blob) return null;
   try{
-    const base=await crypto.subtle.importKey('raw',new TextEncoder().encode(String(pass||'').trim()),'PBKDF2',false,['deriveKey']);
-    const key=await crypto.subtle.deriveKey({name:'PBKDF2',salt:b64(blob.salt),iterations:ENC.iter,hash:'SHA-256'},base,{name:'AES-GCM',length:256},false,['decrypt']);
-    const gz=await crypto.subtle.decrypt({name:'AES-GCM',iv:b64(blob.iv)},key,b64(blob.ct));
-    let txt;
-    if(typeof DecompressionStream==='function'){
-      txt=await new Response(new Blob([gz]).stream().pipeThrough(new DecompressionStream('gzip'))).text();
-    }else{ /* trình duyệt cũ (Safari < 16.4, trình duyệt trong Zalo…): giải nén bằng pako */
-      if(!window.pako) await new Promise((ok,no)=>{const sc=document.createElement('script');sc.src='https://cdnjs.cloudflare.com/ajax/libs/pako/2.1.0/pako_inflate.min.js';sc.onload=ok;sc.onerror=no;document.head.appendChild(sc);});
-      txt=window.pako.ungzip(new Uint8Array(gz),{to:'string'});
-    }
-    return JSON.parse(txt);
+    const base=await crypto.subtle.importKey('raw',new TextEncoder().encode(String(pass||'').trim()),'PBKDF2',false,['deriveBits']);
+    const raw=new Uint8Array(await crypto.subtle.deriveBits({name:'PBKDF2',salt:b64(blob.salt),iterations:ENC.iter,hash:'SHA-256'},base,256));
+    const D=await openBlob(blob,raw);
+    /* Giữ đăng nhập trong tab này (tải lại trang không phải nhập lại); đóng tab là hết. */
+    try{sessionStorage.setItem(SKEY,JSON.stringify({u:String(user).trim().toLowerCase(),k:btoa(String.fromCharCode(...raw)),s:blob.src}));}catch(_){}
+    return D;
   }catch(e){return e&&e.name==='OperationError'?null:{__err:String(e&&e.message||e)};}
+}
+async function resume(){
+  let s=null; try{s=JSON.parse(sessionStorage.getItem(SKEY)||'null');}catch(_){}
+  if(!s) return null;
+  const blob=findBlob(s.u);
+  if(!blob||blob.src!==s.s){try{sessionStorage.removeItem(SKEY);}catch(_){} return null;}
+  try{return await openBlob(blob,b64(s.k));}catch(_){try{sessionStorage.removeItem(SKEY);}catch(__){} return null;}
 }
 document.getElementById('lper').textContent='Kỳ '+ENC.period+' · cập nhật '+ENC.built;
 document.getElementById('lform').addEventListener('submit',async e=>{e.preventDefault();
@@ -290,6 +308,7 @@ document.getElementById('lform').addEventListener('submit',async e=>{e.preventDe
   startApp(D,D.__role);
 });
 document.getElementById('lu').focus();
+resume().then(D=>{ if(D&&!D.__err) startApp(D,D.__role); });
 </script>
 <script>
 "use strict";
@@ -946,6 +965,6 @@ $('#login').hidden=true;$('#app').hidden=false;
 const want=(location.hash||'').slice(1);
 page=PAGES.some(p=>p[0]===want)&&(want!=='dq'||role==='admin')?want:'overview';
 render();
-$('#logout').addEventListener('click',()=>{try{history.replaceState(null,'',location.pathname);}catch(_){}location.reload();});
+$('#logout').addEventListener('click',()=>{try{sessionStorage.removeItem(SKEY);}catch(_){}try{history.replaceState(null,'',location.pathname);}catch(_){}location.reload();});
 }
 </script>
