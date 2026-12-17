@@ -268,9 +268,15 @@ async function unlock(user,pass){
     const base=await crypto.subtle.importKey('raw',new TextEncoder().encode(String(pass||'').trim()),'PBKDF2',false,['deriveKey']);
     const key=await crypto.subtle.deriveKey({name:'PBKDF2',salt:b64(blob.salt),iterations:ENC.iter,hash:'SHA-256'},base,{name:'AES-GCM',length:256},false,['decrypt']);
     const gz=await crypto.subtle.decrypt({name:'AES-GCM',iv:b64(blob.iv)},key,b64(blob.ct));
-    const txt=await new Response(new Blob([gz]).stream().pipeThrough(new DecompressionStream('gzip'))).text();
+    let txt;
+    if(typeof DecompressionStream==='function'){
+      txt=await new Response(new Blob([gz]).stream().pipeThrough(new DecompressionStream('gzip'))).text();
+    }else{ /* trình duyệt cũ (Safari < 16.4, trình duyệt trong Zalo…): giải nén bằng pako */
+      if(!window.pako) await new Promise((ok,no)=>{const sc=document.createElement('script');sc.src='https://cdnjs.cloudflare.com/ajax/libs/pako/2.1.0/pako_inflate.min.js';sc.onload=ok;sc.onerror=no;document.head.appendChild(sc);});
+      txt=window.pako.ungzip(new Uint8Array(gz),{to:'string'});
+    }
     return JSON.parse(txt);
-  }catch(e){return null;}
+  }catch(e){return e&&e.name==='OperationError'?null:{__err:String(e&&e.message||e)};}
 }
 document.getElementById('lper').textContent='Kỳ '+ENC.period+' · cập nhật '+ENC.built;
 document.getElementById('lform').addEventListener('submit',async e=>{e.preventDefault();
@@ -278,6 +284,8 @@ document.getElementById('lform').addEventListener('submit',async e=>{e.preventDe
   btn.disabled=true;err.textContent='';btn.textContent='Đang mở dữ liệu…';
   const D=await unlock(u,document.getElementById('lp').value);
   btn.disabled=false;btn.textContent='Đăng nhập';document.getElementById('lp').value='';
+  if(!window.crypto||!crypto.subtle){err.textContent='Trình duyệt này không hỗ trợ giải mã. Vui lòng mở bằng Chrome hoặc Safari bản mới.';return;}
+  if(D&&D.__err){err.textContent='Trình duyệt không mở được dữ liệu. Vui lòng mở link bằng Chrome hoặc Safari bản mới (không mở trong Zalo/Facebook).';return;}
   if(!D){err.textContent='Sai tên đăng nhập hoặc mật khẩu.';document.getElementById('lp').focus();return;}
   startApp(D,D.__role);
 });
